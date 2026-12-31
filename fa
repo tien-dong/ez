@@ -1,0 +1,152 @@
+--[[
+Script:  bss_tween40.lua
+Target:  Roblox (executor, thread identity >= 8)
+Purpose: Upgrade the obfuscated BSS script so Humanoid.WalkSpeed is tweened to 40.
+         - Bypasses the HiveView detection path (no notify, no 10s wait).
+         - Retargets any TweenService WalkSpeed tween to 40, short duration.
+         - Converts direct Humanoid.WalkSpeed writes into tweens toward 40.
+         - Runs the original obfuscated body after hooks are installed.
+
+Usage:
+  1. Paste the original obfuscated source (from "if _G.loading then return end"
+     onward) into PAYLOAD at the bottom.
+  2. Execute this file in your executor.
+  Control surface:  _G.Tween40.set_target(n)   _G.Tween40.apply(n)
+]]
+
+local TARGET_WALKSPEED = 40
+
+-- 0. guards ------------------------------------------------------------------
+if _G.__tween40_patched then return end
+_G.__tween40_patched = true
+
+local function nc(fn)
+    if newcclosure then return newcclosure(fn) end
+    return fn
+end
+
+-- 1. services ----------------------------------------------------------------
+local function get_svc(name)
+    local s = game:GetService(name)
+    if cloneref then return cloneref(s) end
+    return s
+end
+
+local TweenService      = get_svc("TweenService")
+local ReplicatedStorage = get_svc("ReplicatedStorage")
+local Players           = get_svc("Players")
+local LocalPlayer       = Players.LocalPlayer
+
+-- 2. HiveView detection bypass ----------------------------------------------
+-- Original: elseif a'ReplicatedStorage':FindFirstChild'HiveView' then <notify + wait 10>
+if hookfunction and Instance and Instance.FindFirstChild then
+    local orig_ffc
+    orig_ffc = hookfunction(Instance.FindFirstChild, nc(function(self, name, recursive)
+        if name == "HiveView" and self:IsA("ReplicatedStorage") then
+            return nil
+        end
+        return orig_ffc(self, name, recursive)
+    end))
+end
+
+-- 3. TweenService.Create retarget -------------------------------------------
+local function rewrite_goal(goal)
+    local out = {}
+    for k, v in pairs(goal) do out[k] = v end
+    out.WalkSpeed = TARGET_WALKSPEED
+    return out
+end
+
+local function has_walkspeed(goal)
+    return type(goal) == "table" and goal.WalkSpeed ~= nil
+end
+
+local function short_info(info)
+    local t = info.Time
+    if t and t > 0.35 then t = 0.35 end
+    return TweenInfo.new(
+        t or 0.25,
+        info.EasingStyle,
+        info.EasingDirection,
+        info.RepeatCount,
+        info.Reverses,
+        info.DelayTime
+    )
+end
+
+local orig_create
+local function create_hook(svc, instance, info, goal)
+    if has_walkspeed(goal) then
+        return orig_create(svc, instance, short_info(info), rewrite_goal(goal))
+    end
+    return orig_create(svc, instance, info, goal)
+end
+
+if hookfunction then
+    orig_create = hookfunction(TweenService.Create, nc(create_hook))
+else
+    orig_create = TweenService.Create
+end
+
+-- 4. Direct WalkSpeed writes -> tween ---------------------------------------
+local function is_local_humanoid(inst)
+    if not inst or not inst.IsA then return false end
+    if not inst:IsA("Humanoid") then return false end
+    local char = LocalPlayer.Character
+    return char ~= nil and inst.Parent == char
+end
+
+pcall(function()
+    local mt = getrawmetatable(game)
+    if not mt or not mt.__newindex then return end
+    local old_newindex = mt.__newindex
+    setreadonly(mt, false)
+    mt.__newindex = nc(function(target, key, value)
+        if key == "WalkSpeed" and is_local_humanoid(target) then
+            local info = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            orig_create(TweenService, target, info, {WalkSpeed = TARGET_WALKSPEED}):Play()
+            return
+        end
+        return old_newindex(target, key, value)
+    end)
+    setreadonly(mt, true)
+end)
+
+-- 5. control surface ---------------------------------------------------------
+_G.Tween40 = {
+    set_target = function(v) TARGET_WALKSPEED = v end,
+    apply = function(v)
+        v = v or TARGET_WALKSPEED
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            local info = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            orig_create(TweenService, hum, info, {WalkSpeed = v}):Play()
+        end
+    end,
+}
+
+-- 6. identity bump (if executor exposes it) ----------------------------------
+if getthreadidentity and setthreadidentity and getthreadidentity() < 8 then
+    pcall(setthreadidentity, 8)
+end
+
+-- 7. run the original obfuscated payload -------------------------------------
+local PAYLOAD = [==[
+-- <<< paste original obfuscated body here (from "if _G.loading then return end") >>>
+]==]
+
+_G.loading = nil
+if #PAYLOAD > 128 and not PAYLOAD:find("<<< paste") then
+    local fn, err = loadstring(PAYLOAD)
+    if not fn then
+        warn("[Tween40] payload loadstring failed: " .. tostring(err))
+    else
+        local ok, run_err = pcall(fn)
+        if not ok then
+            warn("[Tween40] payload error: " .. tostring(run_err))
+        end
+    end
+else
+    warn("[Tween40] hooks installed. Paste the obfuscated body into PAYLOAD, or run it separately.")
+end
